@@ -89,17 +89,56 @@ function schedule(){
 }
 function lock(on){for(const id of ['normalTab','trainingTab','m3','m4','normalBpm','tempoSlider','from','to','bars','increment','minus','plus','countIn','subdivision'])$(id).disabled=on}
 function setStatus(on){$('status').classList.toggle('running',on);$('statusText').textContent=on?'Läuft':'Bereit';$('playIcon').textContent=on?'■':'▶';$('startText').textContent=on?'Stopp':'Start';lock(on)}
+// Request media playback (rather than ambient sound) and keep the screen
+// awake only while actively practising. Both APIs are browser-dependent.
+let wakeLock=null,wakePending=false,mediaPlayback=false;
+function mobileStatus(message){$('mobileStatus').textContent=message;}
+function setMediaPlayback(on){
+ mediaPlayback=false;
+ if(!('audioSession' in navigator))return;
+ try{navigator.audioSession.type=on?'playback':'auto';mediaPlayback=on&&navigator.audioSession.type==='playback'}catch{}
+}
+function showWakeStatus(message){
+ const audioStatus=mediaPlayback?'Medienwiedergabe aktiv':'Stummmodus abhängig vom Browser';
+ mobileStatus(audioStatus+' · '+message);
+}
+async function keepScreenAwake(){
+ if(!running||document.visibilityState!=='visible'||wakePending||wakeLock&&!wakeLock.released)return;
+ if(!navigator.wakeLock){showWakeStatus('Wachhalten nicht unterstützt');return}
+ const id=session;wakePending=true;showWakeStatus('Bildschirm wird wach gehalten …');
+ try{
+  const lock=await navigator.wakeLock.request('screen');
+  if(!running||id!==session||document.visibilityState!=='visible'){await lock.release();return}
+  wakeLock=lock;showWakeStatus('Bildschirm bleibt an');
+  lock.addEventListener('release',()=>{
+   if(wakeLock===lock){wakeLock=null;if(running)showWakeStatus('Bildschirmsperre nicht verhindert')}
+  });
+ }catch{if(running&&id===session)showWakeStatus('Wachhalten nicht verfügbar')}
+ finally{wakePending=false;if(running&&id!==session&&document.visibilityState==='visible')keepScreenAwake()}
+}
+function releaseScreen(){
+ const lock=wakeLock;wakeLock=null;
+ if(lock&&!lock.released)lock.release().catch(()=>{});
+ mobileStatus('Bildschirm wird bei Start wach gehalten');
+}
+document.addEventListener('visibilitychange',()=>{
+ if(running&&document.visibilityState==='visible'){
+  keepScreenAwake();
+  if(ctx&&ctx.state!=='running')ctx.resume().catch(()=>{});
+ }
+});
 async function start(){
  if(running||starting||!validate())return;starting=true;error();const id=++session;
  try{
+  setMediaPlayback(true);
   ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
   if(id!==session)return;
   master=ctx.createGain();master.gain.value=cfg.volume/100;master.connect(ctx.destination);
   running=true;beatIndex=0;subIndex=0;barIndex=cfg.countIn?-1:0;nextTime=ctx.currentTime+.035;
-  setStatus(true);schedule();interval=setInterval(schedule,25);
+  setStatus(true);schedule();interval=setInterval(schedule,25);keepScreenAwake();
  }catch(e){if(id===session){stop();error('Audio konnte nicht gestartet werden. Bitte erneut versuchen.')}}finally{starting=false}
 }
-function stop(){session++;running=false;clearInterval(interval);for(const t of timers)clearTimeout(t);timers.clear();if(master){try{master.disconnect()}catch{}master=null}setStatus(false);$('start').disabled=!validate();display(cfg.mode==='training'?cfg.from:cfg.normalBpm)}
+function stop(){session++;running=false;releaseScreen();setMediaPlayback(false);if(ctx&&ctx.state==='running')ctx.suspend().catch(()=>{});clearInterval(interval);for(const t of timers)clearTimeout(t);timers.clear();if(master){try{master.disconnect()}catch{}master=null}setStatus(false);$('start').disabled=!validate();display(cfg.mode==='training'?cfg.from:cfg.normalBpm)}
 function toggle(){if(running||starting)stop();else start()}
 function configChanged(k,value){if(running||starting)return;cfg[k]=value;error();refresh()}
 for(const [id,mode] of [['normalTab','normal'],['trainingTab','training']])$(id).onclick=()=>configChanged('mode',mode);
@@ -117,7 +156,7 @@ document.addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&!['INPUT
 window.addEventListener('pagehide',stop);
 refresh();
 
-if(location.protocol==='file:'){$('offlineStatus').textContent='Lokale Datei · Version 4 · ohne Internet nutzbar'}
+if(location.protocol==='file:'){$('offlineStatus').textContent='Lokale Datei · Version 5 · ohne Internet nutzbar'}
 else if('serviceWorker' in navigator){
- navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{$('offlineStatus').textContent='Offline bereit · Version 4'}).catch(()=>{$('offlineStatus').textContent='Offline-Speicherung nicht verfügbar'});
+ navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{$('offlineStatus').textContent='Offline bereit · Version 5'}).catch(()=>{$('offlineStatus').textContent='Offline-Speicherung nicht verfügbar'});
 }else{$('offlineStatus').textContent='Offline-Speicherung wird von diesem Browser nicht unterstützt'}
