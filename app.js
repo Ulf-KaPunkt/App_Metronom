@@ -1,15 +1,15 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const defaults={mode:'training',meter:4,normalBpm:68,from:50,to:68,bars:8,increment:2,accent:true,volume:65,countIn:false,sound:'plop',subdivision:1};
+const defaults={mode:'training',meter:4,normalBpm:68,from:50,to:68,bars:8,increment:2,accent:true,volume:100,countIn:false,sound:'plop',subdivision:1};
 let cfg={...defaults};
-try{const saved=JSON.parse(localStorage.getItem('uebungsmetronom-v1'));if(saved)for(const k in defaults)if(typeof saved[k]===typeof defaults[k])cfg[k]=saved[k]}catch{}
+try{const current=localStorage.getItem('uebungsmetronom-v3');const saved=JSON.parse(current||localStorage.getItem('uebungsmetronom-v1'));if(saved)for(const k in defaults)if(typeof saved[k]===typeof defaults[k])cfg[k]=saved[k];if(!current&&cfg.volume===65)cfg.volume=100}catch{}
 const int=(v,min,max)=>Math.min(max,Math.max(min,Math.round(Number(v)||min)));
 cfg.mode=cfg.mode==='normal'?'normal':'training';cfg.meter=cfg.meter===3?3:4;
 for(const k of ['normalBpm','from','to'])cfg[k]=int(cfg[k],20,300);
 cfg.subdivision=int(cfg.subdivision,1,4);cfg.sound=cfg.sound==='stick'?'stick':'plop';
 cfg.bars=int(cfg.bars,1,999);cfg.increment=int(cfg.increment,1,280);cfg.volume=int(cfg.volume,0,100);
-let ctx,master,running=false,starting=false,interval,session=0,timers=new Set(),tempo=cfg.from,beatIndex=0,subIndex=0,barIndex=0,nextTime=0,stickNoise;
-function save(){try{localStorage.setItem('uebungsmetronom-v1',JSON.stringify(cfg))}catch{}}
+let ctx,master,running=false,starting=false,interval,session=0,timers=new Set(),tempo=cfg.from,beatIndex=0,subIndex=0,barIndex=0,nextTime=0,stickBuffers=new Map();
+function save(){try{localStorage.setItem('uebungsmetronom-v3',JSON.stringify(cfg))}catch{}}
 function selection(el,on){el.classList.toggle('selected',on);el.setAttribute('aria-pressed',String(on))}
 function validate(){return cfg.mode==='normal'||cfg.to>=cfg.from}
 function stages(){return Math.max(0,Math.ceil((cfg.to-cfg.from)/cfg.increment))}
@@ -42,16 +42,32 @@ function refresh(){
  $('start').disabled=!validate();
  drawBeats();display(train?cfg.from:cfg.normalBpm);save();
 }
+function makeStick(frequency){
+ const length=Math.ceil(ctx.sampleRate*.048),buffer=ctx.createBuffer(1,length,ctx.sampleRate),data=buffer.getChannelData(0);
+ let max=0,previous=0;
+ for(let i=0;i<length;i++){
+  const t=i/ctx.sampleRate,noise=Math.random()*2-1,high=noise-previous;previous=noise;
+  const attack=Math.min(1,t/.0008);
+  const wood=(Math.sin(2*Math.PI*frequency*t)+.42*Math.sin(2*Math.PI*frequency*1.63*t)+.20*Math.sin(2*Math.PI*frequency*2.23*t))*Math.exp(-t*115);
+  const snap=.33*high*Math.exp(-t*410);
+  data[i]=(wood+snap)*attack*Math.min(1,(length-i)/(ctx.sampleRate*.003));
+  max=Math.max(max,Math.abs(data[i]));
+ }
+ for(let i=0;i<length;i++)data[i]*=.98/Math.max(max,.001);
+ return buffer;
+}
 function click(t,accent,sub){
- const g=ctx.createGain();const peak=sub?.22:accent?.8:.48;
- g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(peak,t+.0015);
- g.gain.exponentialRampToValueAtTime(.0001,t+(cfg.sound==='stick'?.033:.055));g.connect(master);
+ const g=ctx.createGain(),peak=sub?.62:accent?.98:.89;
+ g.connect(master);
  if(cfg.sound==='stick'){
-  if(!stickNoise){stickNoise=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*.045),ctx.sampleRate);const data=stickNoise.getChannelData(0);for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1}
-  const n=ctx.createBufferSource(),f=ctx.createBiquadFilter();n.buffer=stickNoise;f.type='bandpass';f.frequency.value=accent?3400:sub?2400:2900;f.Q.value=1.1;n.connect(f);f.connect(g);n.start(t);n.stop(t+.04);
-  const wood=ctx.createOscillator(),wg=ctx.createGain();wood.type='triangle';wood.frequency.value=accent?1900:1400;wg.gain.value=.18;wood.connect(wg);wg.connect(g);wood.start(t);wood.stop(t+.023);
+  const frequency=accent?1950:sub?1560:1700;
+  if(!stickBuffers.has(frequency))stickBuffers.set(frequency,makeStick(frequency));
+  const n=ctx.createBufferSource();n.buffer=stickBuffers.get(frequency);g.gain.value=peak;n.connect(g);n.start(t);
  }else{
-  const o=ctx.createOscillator();o.type='sine';o.frequency.setValueAtTime(accent?1500:sub?640:880,t);o.connect(g);o.start(t);o.stop(t+.06)
+  const o=ctx.createOscillator();o.type='sine';o.frequency.setValueAtTime(accent?1500:sub?820:1000,t);
+  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(peak,t+.0015);
+  g.gain.setValueAtTime(peak,t+.007);g.gain.exponentialRampToValueAtTime(peak*.42,t+.021);
+  g.gain.exponentialRampToValueAtTime(.0001,t+.049);o.connect(g);o.start(t);o.stop(t+.05);
  }
 }
 function notifyAt(t,bpm,beat,bar,sub,id){
@@ -73,7 +89,7 @@ async function start(){
  try{
   ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
   if(id!==session)return;
-  master=ctx.createGain();master.gain.value=cfg.volume/100*.65;master.connect(ctx.destination);
+  master=ctx.createGain();master.gain.value=cfg.volume/100;master.connect(ctx.destination);
   running=true;beatIndex=0;subIndex=0;barIndex=cfg.countIn?-1:0;nextTime=ctx.currentTime+.035;
   setStatus(true);schedule();interval=setInterval(schedule,25);
  }catch(e){if(id===session){stop();error('Audio konnte nicht gestartet werden. Bitte erneut versuchen.')}}finally{starting=false}
@@ -90,7 +106,7 @@ $('countIn').onchange=e=>configChanged('countIn',e.target.checked);
 $('subdivision').onchange=e=>configChanged('subdivision',Number(e.target.value));
 $('sound').onchange=e=>{cfg.sound=e.target.value;save()};
 $('accent').onchange=e=>{cfg.accent=e.target.checked;save()};
-$('volume').oninput=e=>{cfg.volume=Number(e.target.value);$('volumeOutput').textContent=cfg.volume+'%';if(master)master.gain.setValueAtTime(cfg.volume/100*.65,ctx.currentTime);save()};
+$('volume').oninput=e=>{cfg.volume=Number(e.target.value);$('volumeOutput').textContent=cfg.volume+'%';if(master)master.gain.setValueAtTime(cfg.volume/100,ctx.currentTime);save()};
 $('start').onclick=toggle;$('reset').onclick=()=>{stop();error()};
 document.addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&!['INPUT','BUTTON','TEXTAREA','SELECT'].includes(document.activeElement.tagName)){e.preventDefault();toggle()}});
 window.addEventListener('pagehide',stop);
