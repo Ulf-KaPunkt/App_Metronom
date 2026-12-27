@@ -42,33 +42,38 @@ function refresh(){
  $('start').disabled=!validate();
  drawBeats();display(train?cfg.from:cfg.normalBpm);save();
 }
-function makeStick(frequency){
- const length=Math.ceil(ctx.sampleRate*.048),buffer=ctx.createBuffer(1,length,ctx.sampleRate),data=buffer.getChannelData(0);
- let max=0,previous=0;
+function makeLoudClick(sound,frequency,duration){
+ const length=Math.ceil(ctx.sampleRate*duration),buffer=ctx.createBuffer(1,length,ctx.sampleRate),data=buffer.getChannelData(0);
+ let previous=0;
  for(let i=0;i<length;i++){
-  const t=i/ctx.sampleRate,noise=Math.random()*2-1,high=noise-previous;previous=noise;
-  const attack=Math.min(1,t/.0008);
-  const wood=(Math.sin(2*Math.PI*frequency*t)+.42*Math.sin(2*Math.PI*frequency*1.63*t)+.20*Math.sin(2*Math.PI*frequency*2.23*t))*Math.exp(-t*115);
-  const snap=.33*high*Math.exp(-t*410);
-  data[i]=(wood+snap)*attack*Math.min(1,(length-i)/(ctx.sampleRate*.003));
-  max=Math.max(max,Math.abs(data[i]));
+  const t=i/ctx.sampleRate;
+  const phase=2*Math.PI*frequency*t;
+  const attack=Math.min(1,t/.0012);
+  const position=t/duration;
+  const envelope=position<.40?1:Math.pow(Math.max(0,(1-position)/.60),.62);
+  let sample;
+  if(sound==='stick'){
+   const noise=Math.random()*2-1,high=noise-previous;previous=noise;
+   const wood=(Math.sin(phase)+.42*Math.sin(phase*1.63)+.20*Math.sin(phase*2.23))*Math.exp(-t*24);
+   const snap=.27*high*Math.exp(-t*160);
+   sample=Math.tanh(5.4*(wood+snap));
+  }else{
+   sample=Math.tanh(4.5*Math.sin(phase))/Math.tanh(4.5);
+  }
+  data[i]=.98*sample*attack*envelope;
  }
- for(let i=0;i<length;i++)data[i]*=.98/Math.max(max,.001);
  return buffer;
 }
 function click(t,accent,sub){
- const g=ctx.createGain(),peak=sub?.62:accent?.98:.89;
- g.connect(master);
- if(cfg.sound==='stick'){
-  const frequency=accent?1950:sub?1560:1700;
-  if(!stickBuffers.has(frequency))stickBuffers.set(frequency,makeStick(frequency));
-  const n=ctx.createBufferSource();n.buffer=stickBuffers.get(frequency);g.gain.value=peak;n.connect(g);n.start(t);
- }else{
-  const o=ctx.createOscillator();o.type='sine';o.frequency.setValueAtTime(accent?1500:sub?820:1000,t);
-  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(peak,t+.0015);
-  g.gain.setValueAtTime(peak,t+.007);g.gain.exponentialRampToValueAtTime(peak*.42,t+.021);
-  g.gain.exponentialRampToValueAtTime(.0001,t+.049);o.connect(g);o.start(t);o.stop(t+.05);
+ const g=ctx.createGain(),peak=sub?.81:accent?1:.96;
+ const duration=Math.min(.09,.90*60/tempo/cfg.subdivision);
+ const frequency=cfg.sound==='stick'?(accent?2180:sub?1610:1850):(accent?1750:sub?1120:1450);
+ const key=cfg.sound+':'+frequency+':'+duration.toFixed(3);
+ if(!stickBuffers.has(key)){
+  if(stickBuffers.size>=96)stickBuffers.clear();
+  stickBuffers.set(key,makeLoudClick(cfg.sound,frequency,duration));
  }
+ const n=ctx.createBufferSource();n.buffer=stickBuffers.get(key);g.gain.value=peak;n.connect(g);g.connect(master);n.start(t);
 }
 function notifyAt(t,bpm,beat,bar,sub,id){
  const timer=setTimeout(()=>{timers.delete(timer);if(running&&session===id){display(bpm,beat,bar,sub)}},Math.max(0,(t-ctx.currentTime)*1000));timers.add(timer)
@@ -112,7 +117,7 @@ document.addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&!['INPUT
 window.addEventListener('pagehide',stop);
 refresh();
 
-if(location.protocol==='file:'){$('offlineStatus').textContent='Lokale Datei · ohne Internet nutzbar'}
+if(location.protocol==='file:'){$('offlineStatus').textContent='Lokale Datei · Version 4 · ohne Internet nutzbar'}
 else if('serviceWorker' in navigator){
- navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{$('offlineStatus').textContent='Offline bereit · zum Home-Bildschirm hinzufügen'}).catch(()=>{$('offlineStatus').textContent='Offline-Speicherung nicht verfügbar'});
+ navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{$('offlineStatus').textContent='Offline bereit · Version 4'}).catch(()=>{$('offlineStatus').textContent='Offline-Speicherung nicht verfügbar'});
 }else{$('offlineStatus').textContent='Offline-Speicherung wird von diesem Browser nicht unterstützt'}
